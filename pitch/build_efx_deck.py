@@ -3,9 +3,10 @@
 Usage: python pitch/build_efx_deck.py [out.pptx]
 Needs python-pptx. Reads the template and images from pitch/assets/efx/. The images are cut from the
 regional deck (pitch/efxinnos_pitch.pptx) and a screenshot of the viewer.
-Team details are placeholders in square brackets until the team sends them.
+Joseph's details are placeholders in square brackets until he sends them.
 """
 import copy
+import json
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
 HERE = Path(__file__).parent
@@ -142,15 +144,49 @@ def drop_slide(prs, index):
     prs.slides._sldIdLst.remove(sld)
 
 
+
+
+def bullets(slide, x, y, w, h, items, size=13, color=INK, space=6):
+    """Plain bullet list. items: (level, runs) pairs; level 0 is a blue dot, level 1 a muted dash."""
+    box = tb(slide, x, y, w, h, [runs for _, runs in items], size=size, color=color, space=space)
+    for p, (level, _) in zip(box.text_frame.paragraphs, items):
+        pPr = p._p.get_or_add_pPr()
+        ind = 0.22 if level == 0 else 0.2
+        pPr.set("marL", str(Inches(ind + level * 0.25)))
+        pPr.set("indent", str(-Inches(ind)))
+        for tag in ("buClr", "buSzPct", "buFont", "buChar"):
+            for el in pPr.findall(qn("a:" + tag)):
+                pPr.remove(el)
+        clr = pPr.makeelement(qn("a:buClr"), {})
+        srgb = clr.makeelement(qn("a:srgbClr"), {"val": "006699" if level == 0 else "595959"})
+        clr.append(srgb)
+        font = pPr.makeelement(qn("a:buFont"), {"typeface": "Arial"})
+        char = pPr.makeelement(qn("a:buChar"), {"char": "•" if level == 0 else "–"})
+        for el in (clr, font, char):
+            pPr.append(el)
+        if level:
+            for r in p.runs:
+                r.font.size = Pt(size - 2)
+                if r.font.color.rgb == INK:
+                    r.font.color.rgb = MUTED
+    return box
+
+
+def head(slide, x, y, w, text, size=14):
+    return tb(slide, x, y, w, 0.35, [[(text, {"bold": True, "color": BLUE})]], size=size)
+
+
 # ------------------------------------------------------------------------------------------ build
 prs = Presentation(str(TEMPLATE))
 s1, s2 = prs.slides[0], prs.slides[1]
+B = lambda t: (t, {"bold": True})                 # noqa: E731
+BB = lambda t: (t, {"bold": True, "color": BLUE})  # noqa: E731
 
 # 1. Title (template slide 1)
 shapes = {sh.shape_id: sh for sh in s1.shapes}
 set_runs(shapes[95], ["Black Sea Health Viewer",
                       "EfxINNOs Regional Hackathon Romania, Challenge 04: Ecosystem Health"])
-set_runs(shapes[96], ["[Team member names] · [Organisation]"])
+set_runs(shapes[96], ["Andrei Șelăvîrtea (University of Bucharest), [Joseph's name and organisation]"])
 set_runs(shapes[97], ["Constanța, Romania · 24 November 2026"])
 s1.notes_slide.notes_text_frame.text = (
     "A map-first viewer that says, for each place and day on the Romanian coast, whether the water is normal, "
@@ -159,8 +195,7 @@ s1.notes_slide.notes_text_frame.text = (
 # 2. Outline (template slide 2): keep its style, five items
 body = next(sh for sh in s2.shapes if sh.shape_id == 102)
 paras = body.text_frame.paragraphs
-new_p = copy.deepcopy(paras[-1]._p)
-paras[-1]._p.addnext(new_p)
+paras[-1]._p.addnext(copy.deepcopy(paras[-1]._p))
 set_runs(body, ["• Background", "• Objectives", "• Methodology", "• Prototype", "• Expected outcomes"])
 for r in (r for p in body.text_frame.paragraphs for r in p.runs):
     r.font.size = Pt(24)
@@ -172,29 +207,28 @@ s = content_slide(prs, "Background: five sectors share one coast", (
     "with environmental data, which is what the viewer is for."))
 pic(s, A / "interactions.png", 0.3, TOP, w=6.5, alt="Diagram of positive and negative interactions between "
     "ports, shipyards, tourism, fishing and aquaculture on the Romanian coast, with its legend")
-tb(s, 7.0, TOP + 0.9, 2.65, 2.0, [
-    [("When something changes in the sea, ", {}), ("is it nature or one of these sectors?", {"bold": True})],
-    [("Interactions are preliminary hypotheses, to be tested with data.", {"color": MUTED, "size": 10})],
-], size=12)
+bullets(s, 7.0, TOP + 0.5, 2.7, 3.0, [
+    (0, ["Five blue-economy sectors share the coast and the Danube Delta"]),
+    (0, ["They help and harm each other"]),
+    (0, [B("When the sea changes: nature, or one of these sectors?")]),
+    (1, ["The links are hypotheses, to be tested with data"]),
+], size=12, space=8)
 
 # 4. Objectives
-s = content_slide(prs, "Objectives: four questions", (
+s = content_slide(prs, "Objectives", (
     "For any place and day on the Romanian coast the viewer answers four questions, in plain words, "
     "for four kinds of users: the public, students, sector managers and researchers."))
-qs = [("1", "Is the water normal?", "Compared with the usual range for this place and season."),
-      ("2", "Natural change or pressure?", "A rule chain checks natural causes (season, Danube, upwelling, "
-                                           "storms) before naming a sector."),
-      ("3", "How much can we trust it?", "Every value shows its unit, its origin (measured, satellite or "
-                                         "model) and its typical error."),
-      ("4", "What should be checked next?", "Where and what to measure, ranked by cost and value.")]
-for i, (n, q, d) in enumerate(qs):
-    x, y = 0.5 + (i % 2) * 4.6, TOP + (i // 2) * 1.72
-    card(s, x, y, 4.4, 1.55)
-    dot(s, x + 0.2, y + 0.22, 0.5, BLUE)
-    tb(s, x + 0.2, y + 0.22, 0.5, 0.5, [n], size=18, color=WHITE, bold=True, align=PP_ALIGN.CENTER,
-       anchor=MSO_ANCHOR.MIDDLE)
-    tb(s, x + 0.9, y + 0.2, 3.3, 0.5, [q], size=15, color=BLUE, bold=True, anchor=MSO_ANCHOR.MIDDLE)
-    tb(s, x + 0.9, y + 0.75, 3.3, 0.75, [d], size=11, color=INK)
+tb(s, 0.6, TOP, 8.8, 0.4, ["For each place and day on the Romanian coast, answer four questions:"], size=15)
+bullets(s, 0.6, TOP + 0.55, 8.8, 3.0, [
+    (0, [BB("Is the water normal?")]),
+    (1, ["Compared with the usual range for this place and season"]),
+    (0, [BB("Is a change natural or a likely pressure?")]),
+    (1, ["Natural causes (season, Danube, upwelling, storms) are checked before naming a sector"]),
+    (0, [BB("How much can we trust each number?")]),
+    (1, ["Every value shows its unit, its origin (measured, satellite or model) and its typical error"]),
+    (0, [BB("What should be checked next?")]),
+    (1, ["Where and what to measure, ranked by cost and value"]),
+], size=17, space=4)
 
 # 5. Methodology 1: pressure map
 s = content_slide(prs, "Methodology 1: where the five sectors meet", (
@@ -219,32 +253,27 @@ s = content_slide(prs, "Methodology 2: one checked data hub", (
     "Five kinds of source feed one data hub. It puts them on the same units and grid, checks quality, "
     "gives every sensor and variable a trust flag, and caches everything, so the tool runs offline. "
     "From there come the indicators and the pressure zones, and the viewer shows both."))
-sources = [("Offshore buoys", "EMODnet Physics"), ("Bottle samples", "EMODnet Chemistry, 1963-2021"),
-           ("Satellite", "Copernicus Marine"), ("Models, reanalysis", "Copernicus Marine, GloFAS"),
-           ("Sector layers", "EMODnet, OpenStreetMap, AIS")]
-for i, (a, b) in enumerate(sources):
-    y = TOP + i * 0.66
-    card(s, 0.4, y, 2.6, 0.58)
-    tb(s, 0.55, y + 0.06, 2.35, 0.5, [[(a, {"bold": True, "color": BLUE})], [(b, {"size": 9, "color": MUTED})]],
-       size=11, space=0)
-arrow(s, 3.1, TOP + 1.45, 0.45, 0.4)
-hub = card(s, 3.65, TOP + 0.35, 2.4, 2.6, fill=BLUE)
-tb(s, 3.85, TOP + 0.5, 2.0, 2.4, [
-    [("Data hub", {"size": 15, "bold": True})],
-    "Same units and grid",
-    "Quality control",
-    "A trust flag per sensor and variable",
-    "Local cache: runs offline"], size=11, color=WHITE, space=6)
-arrow(s, 6.15, TOP + 1.45, 0.45, 0.4)
-for i, (a, b) in enumerate([("Indicators", "9 health cards, anomaly against the usual range"),
-                            ("Pressure zones", "5 sectors, one buffer per activity, overlap count")]):
-    y = TOP + 0.35 + i * 1.35
-    card(s, 6.7, y, 2.9, 1.2)
-    tb(s, 6.85, y + 0.12, 2.6, 1.0, [[(a, {"bold": True, "color": BLUE, "size": 12})], b], size=10, space=2)
-tb(s, 0.4, TOP + 3.32, 9.2, 0.3, [[("Viewer: ", {"bold": True, "color": BLUE}),
-                                   ("map, cards and charts for 4 user profiles.  ", {}),
-                                   ("Every value is labelled measured, satellite or model.", {"color": MUTED})]],
-   size=11)
+cols = [("Sources", [("Offshore buoys", "EMODnet Physics"), ("Bottle samples", "EMODnet Chemistry, 1963-2021"),
+                     ("Satellite", "Copernicus Marine"), ("Models", "Copernicus Marine, GloFAS"),
+                     ("Sector layers", "EMODnet, OpenStreetMap, AIS")]),
+        ("Data hub", [("Same units and grid", ""), ("Quality control", ""),
+                      ("A trust flag", "per sensor and variable"), ("Local cache", "runs offline")]),
+        ("Outputs", [("9 health cards", "anomaly against the usual range"),
+                     ("Pressure zones", "5 sectors, overlap count"),
+                     ("Viewer", "map, cards and charts, 4 user profiles")])]
+for i, (h, items) in enumerate(cols):
+    x = 0.45 + i * 3.15
+    head(s, x, TOP, 2.7, h, size=16)
+    rows = []
+    for a, b in items:
+        rows.append((0, [B(a)]))
+        if b:
+            rows.append((1, [b]))
+    bullets(s, x, TOP + 0.45, 2.75, 3.0, rows, size=12, space=2)
+    if i < 2:
+        arrow(s, x + 2.8, TOP + 0.06, 0.28, 0.24)
+tb(s, 0.45, TOP + 3.3, 9.1, 0.3, ["Every value in the viewer is labelled measured, satellite or model."],
+   size=11, color=MUTED)
 
 # 7. Methodology 3: how far apart are the sources
 s = content_slide(prs, "Methodology 3: how far apart are the sources?", (
@@ -258,15 +287,12 @@ pic(s, A / "agree_temperature.png", 0.5, TOP + 0.25, w=4.35, alt="Scatter of mod
     "temperature, 823 days: R squared 0.996, bias -0.08 degrees C, RMSE 0.46 degrees C")
 pic(s, A / "agree_salinity.png", 5.15, TOP + 0.25, w=4.35, alt="Scatter of model against buoy salinity, "
     "819 days: R squared 0.17, bias +0.81 PSU, RMSE 1.95 PSU; the buoy sensor is fouled")
-tb(s, 0.4, TOP + 2.92, 9.2, 0.25, [[("Each variable gets its own verdict", {"bold": True})]], size=10)
-chips = [("Temperature: reliable", "good"), ("Oxygen: seasons only", "mid"),
-         ("Salinity: model, about 1 PSU", "bad"), ("Chlorophyll: buoy too high", "bad"),
-         ("Nutrients: model not usable", "bad")]
-for i, (txt, k) in enumerate(chips):
-    x = 0.4 + i * 1.86
-    card(s, x, TOP + 3.18, 1.76, 0.42, fill=VERDICT[k])
-    tb(s, x + 0.05, TOP + 3.18, 1.66, 0.42, [txt], size=8, bold=True, align=PP_ALIGN.CENTER,
-       anchor=MSO_ANCHOR.MIDDLE)
+tb(s, 0.5, TOP + 2.92, 9.0, 0.3, [[B("Each variable gets its own verdict:")]], size=11)
+bullets(s, 0.5, TOP + 3.2, 4.4, 0.5, [(0, ["Temperature: reliable"]), (0, ["Oxygen: seasons only"])],
+        size=10, space=0)
+bullets(s, 3.5, TOP + 3.2, 3.2, 0.5, [(0, ["Salinity: model, about 1 PSU"]), (0, ["Chlorophyll: buoy too high"])],
+        size=10, space=0)
+bullets(s, 6.6, TOP + 3.2, 3.0, 0.5, [(0, ["Nutrients: model not usable"])], size=10, space=0)
 
 # 8. Methodology 4: record length
 s = content_slide(prs, "Methodology 4: why record length matters", (
@@ -276,20 +302,17 @@ s = content_slide(prs, "Methodology 4: why record length matters", (
     "years, and calls it a climate trend from 20 years (thresholds OURS)."))
 pic(s, A / "trend_44_vs_10.png", 0.4, TOP, h=3.4, alt="Yearly average satellite sea temperature at buoy "
     "EUXRo03, 1982-2025, with trend lines for 1982-2025, 2014-2023 and 2016-2025")
-trends = [("1982-2025 · 44 years", "+0.56 °C per decade", "likely +0.46 to +0.66: real warming", BLUE),
-          ("2014-2023 · 10 years", "+0.49 °C per decade", "likely -0.46 to +1.44: could be zero",
-           RGBColor(0xA0, 0x52, 0x2D)),
-          ("2016-2025 · 10 years", "+1.07 °C per decade", "likely +0.05 to +2.09: very wide",
-           RGBColor(0x9B, 0x4F, 0x96))]
-for i, (a, b, c, col) in enumerate(trends):
-    y = TOP + i * 0.86
-    card(s, 5.95, y, 3.65, 0.78)
-    tb(s, 6.08, y + 0.06, 3.4, 0.7, [[(a, {"size": 9, "color": MUTED})], [(b, {"bold": True, "color": col,
-                                                                              "size": 14})],
-                                     [(c, {"size": 9})]], size=10, space=0)
-tb(s, 5.95, TOP + 2.65, 3.65, 0.8, [[("So what: ", {"bold": True}),
-                                     ("pick another decade, get another answer. The viewer shows a trend only "
-                                      "with 8+ years (thresholds OURS).", {})]], size=10)
+BROWN, PLUM = RGBColor(0xA0, 0x52, 0x2D), RGBColor(0x9B, 0x4F, 0x96)
+bullets(s, 6.0, TOP, 3.65, 3.4, [
+    (0, [B("1982-2025, 44 years: "), ("+0.56 °C per decade", {"bold": True, "color": BLUE})]),
+    (1, ["likely +0.46 to +0.66: real warming"]),
+    (0, [B("2014-2023, 10 years: "), ("+0.49 °C per decade", {"bold": True, "color": BROWN})]),
+    (1, ["likely -0.46 to +1.44: could be zero"]),
+    (0, [B("2016-2025, 10 years: "), ("+1.07 °C per decade", {"bold": True, "color": PLUM})]),
+    (1, ["likely +0.05 to +2.09: very wide"]),
+    (0, [B("So: "), ("another decade gives another answer. The viewer shows a trend only with 8+ years "
+                     "(thresholds OURS).", {})]),
+], size=11, space=4)
 
 # 9. Prototype
 s = content_slide(prs, "Prototype: the Black Sea Health Viewer", (
@@ -299,106 +322,104 @@ pic(s, A / "viewer_overview.jpg", 0.4, TOP, w=5.6, alt="Screenshot of the viewer
     "temperature on the Romanian coast with the health cards for Constanța offshore")
 tb(s, 0.4, TOP + 3.55, 5.6, 0.25, ["Overview at Constanța offshore: 9 health cards, each with its unit and "
                                    "origin"], size=9, color=MUTED)
-users = [("Public", "Is the water fine today? One sentence and 9 status squares."),
-         ("Student", "How the sea works: seasons, upwelling, the Danube."),
-         ("Sector manager", "My sites, what overlaps them, what to check."),
-         ("Researcher", "Sources, errors, model against observation, downloads.")]
-for i, (a, b) in enumerate(users):
-    y = TOP + i * 0.72
-    card(s, 6.2, y, 3.4, 0.64)
-    tb(s, 6.33, y + 0.06, 3.15, 0.56, [[(a, {"bold": True, "color": BLUE})], [(b, {"size": 9})]], size=11,
-       space=0)
-x = 6.2
-for k in ("normal", "watch", "alert", "no data"):
-    dot(s, x, TOP + 2.98, 0.14, STATUS[k])
-    tb(s, x + 0.19, TOP + 2.93, 0.75, 0.25, [k], size=9)
-    x += 0.86
-tb(s, 6.2, TOP + 3.22, 3.4, 0.4, ["Status words, never colour alone. English and Romanian. Runs offline."],
-   size=9, color=MUTED)
+head(s, 6.25, TOP, 3.4, "One tool, four users", size=13)
+bullets(s, 6.25, TOP + 0.4, 3.4, 2.4, [
+    (0, [B("Public: "), ("is the water fine today?", {})]),
+    (0, [B("Student: "), ("how the sea works", {})]),
+    (0, [B("Sector manager: "), ("my sites and what to check", {})]),
+    (0, [B("Researcher: "), ("sources, errors, downloads", {})]),
+    (0, ["English and Romanian, runs offline"]),
+    (0, ["Status words (normal, watch, alert, no data), never colour alone"]),
+], size=12, space=6)
 
-# 10. Expected outcomes: users and benefit
-s = content_slide(prs, "Expected outcomes: one shared view", (
+# 10. Expected outcomes
+s = content_slide(prs, "Expected outcomes", (
     "Each sector gets the signals that matter to it. Samples go where and when they matter, natural events "
     "stop raising false alarms, and NIMRD, agencies and the five sectors share one view."))
-uses = [("Ports", "Dredging plumes, water clarity, new species from ballast water"),
-        ("Shipyards", "Footprint of coastal works"),
-        ("Tourism", "Bathing water, algal blooms, jellyfish"),
-        ("Fishing", "Oxygen and heat on the fishing grounds"),
-        ("Aquaculture", "Seabed oxygen and algal toxins at the farms")]
-for i, (k, d) in enumerate(uses):
-    y = TOP + i * 0.56
-    dot(s, 0.5, y + 0.1, 0.3, SECTOR[k])
-    tb(s, 0.95, y + 0.05, 4.4, 0.45, [[(k + "  ", {"bold": True, "color": SECTOR[k]}), (d, {})]], size=11)
-card(s, 5.6, TOP, 4.0, 2.65, fill=BLUE)
-tb(s, 5.8, TOP + 0.18, 3.6, 2.5, [
-    [("Benefit", {"bold": True, "size": 15})],
-    "Samples go where and when they matter.",
-    "Natural events stop raising false alarms.",
-    "One shared view for NIMRD, agencies and the five sectors."], size=12, color=WHITE, space=8)
-tb(s, 0.5, TOP + 2.95, 9.1, 0.5, [[("Built on free open data ", {"bold": True, "color": BLUE}),
-                                   ("(Copernicus Marine, EMODnet, OpenStreetMap, GloFAS), so the same method "
-                                    "carries over to the other Black Sea coasts.", {})]], size=11)
+head(s, 0.5, TOP, 4.5, "What each sector gets")
+bullets(s, 0.5, TOP + 0.42, 4.6, 3.0, [
+    (0, [("Ports: ", {"bold": True, "color": SECTOR["Ports"]}), ("dredging plumes, water clarity, new species", {})]),
+    (0, [("Shipyards: ", {"bold": True, "color": SECTOR["Shipyards"]}), ("footprint of coastal works", {})]),
+    (0, [("Tourism: ", {"bold": True, "color": SECTOR["Tourism"]}), ("bathing water, blooms, jellyfish", {})]),
+    (0, [("Fishing: ", {"bold": True, "color": SECTOR["Fishing"]}), ("oxygen and heat on fishing grounds", {})]),
+    (0, [("Aquaculture: ", {"bold": True, "color": SECTOR["Aquaculture"]}),
+         ("seabed oxygen and algal toxins at the farms", {})]),
+], size=13, space=8)
+head(s, 5.4, TOP, 4.2, "Benefit")
+bullets(s, 5.4, TOP + 0.42, 4.2, 3.0, [
+    (0, ["Samples go where and when they matter"]),
+    (0, ["Natural events stop raising false alarms"]),
+    (0, ["One shared view for NIMRD, agencies and the five sectors"]),
+    (0, ["Free open data (Copernicus Marine, EMODnet, OpenStreetMap), so it scales to the whole Black Sea"]),
+], size=13, space=8)
 
-# 11. Expected outcomes: roadmap and what to measure next
+# 11. From prototype to pilot
 s = content_slide(prs, "From prototype to pilot", (
     "A 3-month pilot with NIMRD makes it operational. The tool also ranks what to measure next: most of it is "
-    "cheap, such as bottle samples at existing buoy visits. Then the same method for Bulgaria and Ukraine."))
+    "cheap, such as bottle samples at existing buoy visits. Then the same method scales up to the whole "
+    "Black Sea, since the Copernicus and EMODnet data cover all of it."))
 phases = [("Now", ["Working prototype", "Free open data", "Runs offline"]),
           ("Pilot, 3 months", ["Confirm thresholds with NIMRD", "Add monitoring data after 2021",
                                "Check the coastal buoys", "Host on a server"]),
-          ("Scale", ["Bulgarian and Ukrainian coasts", "Same Copernicus and EMODnet data"])]
+          ("Scale up", ["The whole Black Sea", "Same Copernicus and EMODnet data",
+                        "Partners from the five countries"])]
 for i, (h, items) in enumerate(phases):
-    x = 0.4 + i * 3.1
-    card(s, x, TOP, 2.95, 1.6, fill=BLUE if i == 1 else PANEL)
-    col = WHITE if i == 1 else INK
-    tb(s, x + 0.15, TOP + 0.12, 2.65, 1.6, [[(h, {"bold": True, "size": 13,
-                                                  "color": WHITE if i == 1 else BLUE})]] + items,
-       size=10, color=col, space=3)
-tb(s, 0.4, TOP + 1.9, 9.2, 0.3, [[("Measure next, ranked by the tool", {"bold": True, "color": BLUE})]], size=12)
-needs = [("1", "Chlorophyll bottle samples at buoy visits", "low cost"),
-         ("2", "A checked coastal oxygen sensor", "low cost"),
-         ("3", "Nutrient samples after 2021 (NIMRD)", "medium"),
-         ("4", "Seabed oxygen at the mussel farms, May-Sep", "high")]
-for i, (n, a, c) in enumerate(needs):
-    x, y = 0.4 + (i % 2) * 4.65, TOP + 2.3 + (i // 2) * 0.62
-    card(s, x, y, 4.55, 0.52)
-    tb(s, x + 0.15, y, 3.3, 0.52, [[(n + ".  ", {"bold": True, "color": BLUE}), (a, {})]], size=10,
-       anchor=MSO_ANCHOR.MIDDLE)
-    tb(s, x + 3.45, y, 1.0, 0.52, [c], size=9, color=MUTED, align=PP_ALIGN.RIGHT, anchor=MSO_ANCHOR.MIDDLE)
+    x = 0.45 + i * 3.1
+    head(s, x, TOP, 2.9, h)
+    bullets(s, x, TOP + 0.4, 2.85, 1.4, [(0, [t]) for t in items], size=12, space=3)
+    if i < 2:
+        arrow(s, x + 2.6, TOP + 0.06, 0.3, 0.24)
+head(s, 0.45, TOP + 1.85, 9.0, "Measure next, ranked by the tool")
+bullets(s, 0.45, TOP + 2.25, 9.1, 1.3, [
+    (0, [B("1. "), ("Chlorophyll bottle samples at buoy visits", {}), ("  (low cost)", {"color": MUTED})]),
+    (0, [B("2. "), ("A checked coastal oxygen sensor", {}), ("  (low cost)", {"color": MUTED})]),
+    (0, [B("3. "), ("Nutrient samples after 2021, with NIMRD", {}), ("  (medium)", {"color": MUTED})]),
+    (0, [B("4. "), ("Seabed oxygen at the mussel farms, May to September", {}), ("  (high)", {"color": MUTED})]),
+], size=12, space=3)
 
 # 12. What we claim, and what we do not
 s = content_slide(prs, "What we claim, and what we do not", (
     "The claim is narrow on purpose: for each place and day, is the water normal, is a change natural or a "
     "likely pressure, how much to trust each number, and what to check next. The limits on the right are "
     "shown in the tool as well."))
-card(s, 0.4, TOP, 3.9, 3.45, fill=BLUE)
-tb(s, 0.6, TOP + 0.18, 3.5, 3.2, [
-    [("For each place and day on the Romanian coast:", {"bold": True})],
-    "Is the water normal?", "Is a change natural or a likely pressure?", "How much to trust each number?",
-    "What to check next, for five blue-economy sectors?"], size=13, color=WHITE, space=12)
-limits = [("Nutrients: ", "Copernicus model nitrate and phosphate are unreliable, so nutrients come from "
-                          "historical samples and climatology."),
-          ("Seabed oxygen: ", "model only (no seabed sensor), so its confidence is low."),
-          ("Coastal buoys: ", "EUXRoCB0x are not quality-controlled; station 15480 is on shore."),
-          ("Assumed features: ", "some fishing and shipyard features are assumed and drawn dashed."),
-          ("Overlap is not impact: ", "the pressure count shows where sectors meet, not how much harm.")]
-tb(s, 4.6, TOP, 5.0, 0.3, [[("Limits we state openly", {"bold": True, "color": BLUE})]], size=13)
-tb(s, 4.6, TOP + 0.4, 5.0, 3.05, [[(a, {"bold": True}), (b, {})] for a, b in limits], size=10, space=7)
+head(s, 0.45, TOP, 4.0, "What we claim")
+bullets(s, 0.45, TOP + 0.42, 4.0, 3.0, [
+    (0, ["For each place and day on the Romanian coast:"]),
+    (1, ["Is the water normal?"]),
+    (1, ["Is a change natural or a likely pressure?"]),
+    (1, ["How much can we trust each number?"]),
+    (1, ["What to check next, for five sectors?"]),
+], size=13, space=5)
+head(s, 4.8, TOP, 4.8, "Limits we state openly")
+bullets(s, 4.8, TOP + 0.42, 4.8, 3.1, [
+    (0, [B("Nutrients: "), ("model nitrate and phosphate are unreliable, so we use samples and climatology", {})]),
+    (0, [B("Seabed oxygen: "), ("model only, so low confidence", {})]),
+    (0, [B("Coastal buoys: "), ("EUXRoCB0x not quality-controlled; station 15480 is on shore", {})]),
+    (0, [B("Assumed features: "), ("drawn dashed", {})]),
+    (0, [B("Overlap is not impact: "), ("the count shows where sectors meet, not harm", {})]),
+], size=12, space=6)
 
-# 13. Team (placeholders until the team sends its details)
+# 13. Team. Contact details stay out of git: they come from pitch/team_private.json (ignored), if present.
+PRIVATE = json.loads((HERE / "team_private.json").read_text()) if (HERE / "team_private.json").exists() else {}
 s = content_slide(prs, "Team", "Names, background, skills and contact details, as requested for team formation.")
-for i in range(2):
-    x = 0.4 + i * 4.7
-    card(s, x, TOP, 4.5, 2.6)
-    tb(s, x + 0.2, TOP + 0.15, 4.1, 2.8, [
-        [("[Full name]", {"bold": True, "color": BLUE, "size": 15})],
-        [("[Role in the project]", {"color": MUTED})],
-        [("Background: ", {"bold": True}), ("[studies, organisation, country]", {})],
-        [("Key skills: ", {"bold": True}), ("[for example GIS, data analysis, web apps, marine science]", {})],
-        [("Contact: ", {"bold": True}), ("[email], [phone]", {})]], size=11, space=8)
-tb(s, 0.4, TOP + 2.85, 9.2, 0.4, [[("Thank you. ", {"bold": True, "color": BLUE}),
-                                   ("Questions and ideas for the Final Hackathon in Varna are welcome.", {})]],
-   size=12, align=PP_ALIGN.CENTER)
+head(s, 0.45, TOP, 4.4, "Andrei Șelăvîrtea", size=16)
+bullets(s, 0.45, TOP + 0.42, 4.4, 3.2, [
+    (0, [B("PhD student, "), ("Coastal Dynamics and Geomorphology, University of Bucharest, Faculty of Geography "
+                             "(since 2026)", {})]),
+    (0, [B("MSc, "), ("Climatology and Water Resources (2024-2026): wave dynamics in the western Black Sea", {})]),
+    (0, [B("BSc, "), ("Meteorology and Hydrology (2021-2024)", {})]),
+    (0, [B("Projects: "), ("Erasmus+ BIP CIVIS (Naxos 2025, Sion 2026), Copernicus Marine Essentials 2025, "
+                          "TRACE Erasmus+ workshops 2026", {})]),
+    (0, [B("Key skills: "), ("Python, GIS, remote sensing, Copernicus data processing, LiDAR scanning, "
+                            "climate data visualisation", {})]),
+    (0, [B("Contact: "), (PRIVATE.get("andrei_contact", "[email], [phone]"), {})]),
+], size=12, space=5)
+head(s, 5.15, TOP, 4.4, "[Joseph's full name]", size=16)
+bullets(s, 5.15, TOP + 0.42, 4.4, 3.2, [
+    (0, [B("Background: "), ("[studies, organisation, country]", {})]),
+    (0, [B("Key skills: "), ("[...]", {})]),
+    (0, [B("Contact: "), ("[email], [phone]", {})]),
+], size=12, space=5)
 
 drop_slide(prs, 2)  # the template's empty "Title of the slide" example
 prs.save(str(OUT))

@@ -26,3 +26,6 @@ gis/*.qgs~
 # Third-party or unreviewed documents: kept local, not published
 *.docx
 *.pdf
+
+# private team contact details for the pitch deck
+pitch/team_private.json
